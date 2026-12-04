@@ -8,7 +8,7 @@
     python3 webos/build.py --hd       # at 1280 x 720, for LG TVs that aren't 4K (install.py does this by itself)
 
 Reads config.properties (the same file as the Android build), puts the web home screen (web/), the app's symbols
-and font (app/assets), the coin logos (app/res/drawable) and webos/appinfo.json together, and packs them the way LG's
+and font (app/assets) and webos/appinfo.json together, and packs them the way LG's
 ares-package does (an ar archive with control.tar.gz and data.tar.gz), so no LG tools are needed. Python 3 only.
 """
 import io

@@ -132,7 +132,7 @@ public class NowPlaying extends NotificationListenerService {
             for (MediaController mc : controllers) {   // most recent first
                 PlaybackState s = mc.getPlaybackState();
                 int state = s == null ? PlaybackState.STATE_NONE : s.getState();
-                // A stream that buffers is still playing: the line doesn't blink back to the prices.
+                // A stream that buffers is still playing: the line doesn't blink back to the card.
                 if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
                         || state == PlaybackState.STATE_CONNECTING) {
                     now = describe(mc);

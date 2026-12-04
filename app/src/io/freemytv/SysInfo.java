@@ -25,7 +25,7 @@ import java.util.Locale;
  *
  * Everything here is read on the drawing thread and must stay cheap: /proc/stat and /proc/meminfo are a few hundred
  * bytes, and the SSID is cached for a minute (asking the Wi-Fi service costs a binder call). Nothing is fetched from
- * the network, so this works offline, unlike the prices it replaces.
+ * the network, so this works offline.
  */
 final class SysInfo {
     private SysInfo() {}

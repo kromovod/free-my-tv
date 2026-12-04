@@ -12,23 +12,23 @@
       "id": "io.freemytv",
       "title": "Free My TV",
       "iconUri": "https://freemytv.io/assets/icon-512.png",
-      "shortDescription": "A fast, ad-free home screen: your apps on a glass shelf, the weather, day and night.",
+      "shortDescription": "A fast, ad-free home screen: your apps on a glass shelf and the weather, day and night.",
       "pool": "main",
       "fullDescriptionUrl": "full_description.html",
       "manifest": {
         "id": "io.freemytv",
-        "version": "1.5.0",
+        "version": "2.0.0",
         "type": "web",
         "title": "Free My TV",
-        "appDescription": "A fast, ad-free home screen: your apps on a glass shelf, the weather, day and night.",
+        "appDescription": "A fast, ad-free home screen: your apps on a glass shelf and the weather, day and night.",
         "iconUri": "https://freemytv.io/assets/icon-512.png",
         "sourceUrl": "https://github.com/simbasjungles/free-my-tv",
         "rootRequired": false,
-        "ipkUrl": "https://freemytv.io/webos/FreeMyTV-webos-1.5.0.ipk",
+        "ipkUrl": "https://freemytv.io/webos/FreeMyTV-webos-2.0.0.ipk",
         "ipkHash": {
-          "sha256": "3baad15ead72abf965960c3f781ddcb4e125a2ac9599d92397ed0b7ee46f6efe"
+          "sha256": "40fb2a63a672695d2c93f432d87c78a03abfe5a3da20e13ac5c05ac78a72b457"
         },
-        "ipkSize": 1482196
+        "ipkSize": 1523268
       }
     }
   ]
