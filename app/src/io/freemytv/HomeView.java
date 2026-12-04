@@ -350,7 +350,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String cornerDate = "";
     /** "Off in 42 min" next to the round buttons while the sleep timer runs (Settings > Sleep Timer); "" otherwise. */
     private String sleepText = "";
-    private float smallClockW, smallClockCap;   // the small clock's width as the top buttons were laid out; 0 while it doesn't show
+    private float smallClockW, smallClockBoxW, smallClockCap;   // the small clock's width and the room it needs (its date may be wider); 0 while it doesn't show
     private long weatherLineAt = -1;
     private int weatherLinePrefs = -1;
     private String weatherLineLanguage = "";
@@ -1214,7 +1214,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         tilesDirty = statusDirty = heroDirty = drawerDirty = gridDirty = motionDirty = false;
         if (updateClock()) {
             // 9:59 to 10:00 (or 12 to 24 hours): the small clock got wider or narrower, and the buttons follow.
-            if (smallClockWidth() != smallClockW) layoutLight();
+            if (smallClockBoxWidth() != smallClockBoxW) layoutLight();
             layoutStatus();
             status.invalidate();
             if (hero != null && hero.clock) {
@@ -4664,7 +4664,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         float b = L_BUTTON * k, right = CONTENT_R * k, cy = L_BUTTON_CY * k;
         smallClockW = smallClockWidth();
-        if (smallClockW > 0) right -= smallClockW + 16 * k;   // the small clock takes the far right
+        smallClockBoxW = smallClockBoxWidth();
+        // The far right is the clock's, date included: the buttons stop before it, wide enough to clear it.
+        if (smallClockBoxW > 0) right -= smallClockBoxW + 20 * k;
         for (int i = lightButtons.size() - 1; i >= 0; i--) {
             topRects[3 + i].set(right - b, cy - b / 2, right, cy + b / 2);
             right -= b + L_BUTTON_GAP * k;
@@ -4757,6 +4759,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Its width now; 0 while it doesn't show. Measured at layout and on the minute, never while drawing. */
     private float smallClockWidth() {
         return smallClockShowing() ? lSmallClock.measureText(clockText) : 0;
+    }
+
+    /**
+     * The room it needs now: the clock's width, or the date's under it when that one is wider (the date is as wide as
+     * "Qua, 3 dez" while the time is narrower). The top buttons leave this much free at the far right; 0 while it
+     * doesn't show.
+     */
+    private float smallClockBoxWidth() {
+        if (!smallClockShowing()) return 0;
+        float w = smallClockWidth();
+        return cornerDate.isEmpty() ? w : Math.max(w, lQuote.measureText(cornerDate));
     }
 
     private boolean continueMode() {
@@ -5527,8 +5540,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
         }
         if (sleepText.isEmpty()) return;
-        // No buttons: the countdown keeps left of the small clock.
-        float right = (lightButtons.isEmpty() ? CONTENT_R * k - smallClockW : topRects[3].left) - 28 * k;
+        // No buttons: the countdown keeps left of the small clock (its date included).
+        float right = (lightButtons.isEmpty() ? CONTENT_R * k - smallClockBoxW : topRects[3].left) - 28 * k;
         float tw = lQuote.measureText(sleepText), size = lQuote.getTextSize();
         c.drawText(sleepText, right - tw, cy + Ui.halfCap(lQuote), lQuote);
         Symbols.draw(getContext(), c, "bedtime", right - tw - size * 0.9f, cy, size, lQuote.getColor());
