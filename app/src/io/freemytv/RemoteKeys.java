@@ -12,6 +12,8 @@ import android.view.KeyEvent;
  * Channel); with it off, the keys still arrive, so we open the app the person picked (Settings > Remote Buttons).
  * Disney and Globoplay are opened by the system itself, so they are not listed. The YouTube button (BUTTON_3) never
  * reaches an app's window; only the accessibility service's key filter (RemoteKeyService) sees it.
+ * The TV button of TCL's BT_RC813A_B4 remote (C7L) sends TCL's own key 4001, which nothing answers with the stock home
+ * screen off: it opens TCL's program guide, as the stock home screen does (openTclTv), with no row in Remote Buttons.
  * On Vestel TVs and Formovie (Xiaomi) projectors the Netflix button is ours: the system opens Netflix itself (a
  * global key, after the filter). On Vestel, YouTube, Prime Video and Google Play too: TV_INPUT_COMPOSITE_1,
  * TV_INPUT_COMPONENT_1 and _2, which MediaTek's hot-key receiver turns into those apps, and keeps doing until an
@@ -34,6 +36,9 @@ import android.view.KeyEvent;
  * gretzky), which stay on.
  * On the JVC G24 (Skyworth Android 11), the input shortcut's vendor receiver crashes without Google TV's content
  * provider, and Quick Settings targets its disabled notification panel. Open the native TV menus directly.
+ * On Haier's Google TV models (MatrixTV EE, MediaTek merak, Google TV 14 tested), the gear sends NOTIFICATION (HID usage
+ * 0x0c009f) for Google TV's quick settings panel (launcherx), which Free My TV turns off: on an HDMI input nothing
+ * answered it, and the picture settings were out of reach. It opens our Quick Settings panel over what's playing.
  */
 final class RemoteKeys {
     private RemoteKeys() {}
@@ -53,7 +58,7 @@ final class RemoteKeys {
      * Vestel builds TVs sold under other brands (F&U...), so BRAND varies: check the maker too.
      */
     static final boolean TCL = is("TCL"), VESTEL = is("Vestel"), KTC = is("KTC"), SONY = is("Sony"), FORMOVIE = is("Formovie"),
-            HISENSE = is("Hisense");
+            HISENSE = is("Hisense"), HAIER = is("Haier");
     static final boolean CHROMECAST_SABRINA = SabrinaRemote.supported(Build.DEVICE, Build.MODEL);
     static final boolean GOOGLE_STREAMER = is("Google") && Build.MODEL.equals("Google TV Streamer");
     /**
@@ -108,7 +113,7 @@ final class RemoteKeys {
 
     static boolean supported() {
         return TCL || STEM_NETFLIX || KTC || SONY || XIAOMI || XIAOMI_AFKR0 || HISENSE || CHROMECAST_SABRINA
-                || GOOGLE_STREAMER || ONN || JVC_SKYWORTH || PHILIPS_GTV;
+                || GOOGLE_STREAMER || ONN || JVC_SKYWORTH || PHILIPS_GTV || HAIER;
     }
 
     /**
@@ -133,6 +138,12 @@ final class RemoteKeys {
         int source = e.getSource();
         if ((source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
                 || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) return false;
+        // The TV button of TCL's BT_RC813A_B4 and BT_RC833_U1 remotes (#512): nothing answers its vendor key in Free My
+        // TV mode. Only those remotes': another device's 4001 is left alone.
+        if (TCL && e.getKeyCode() == TclRemote.KEY_TV && tclTvButton(e)) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) openTclTv(c.getApplicationContext());
+            return true;   // its key-up and repeats too, even when nothing opened: a key-down alone would reach the TV
+        }
         if (CHROMECAST_SABRINA) {
             InputDevice device = InputDevice.getDevice(e.getDeviceId());
             if (device == null || !SabrinaRemote.isRemote(device.getVendorId(), device.getProductId())) return false;
@@ -195,9 +206,9 @@ final class RemoteKeys {
                     : JVC_SKYWORTH && pkg.equals(Prefs.TV_SHORTCUTS)
                     ? new Intent(Intent.ACTION_MAIN).setClassName("com.smartdevice.dailyshortcut",
                             "com.smartdevice.dailyshortcut.ui.MainActivity")
-                    : (TCL || PHILIPS_GTV) && pkg.equals(Prefs.QUICK_PANEL)
+                    : (TCL || PHILIPS_GTV || HAIER) && pkg.equals(Prefs.QUICK_PANEL)
                     ? new Intent(c, QuickPanelActivity.class)
-                    : (JVC_SKYWORTH || TCL || PHILIPS_GTV || SONY) && pkg.equals("com.android.tv.settings")
+                    : (JVC_SKYWORTH || TCL || PHILIPS_GTV || SONY || HAIER) && pkg.equals("com.android.tv.settings")
                     ? new Intent(android.provider.Settings.ACTION_SETTINGS).setPackage(pkg)
                     : launchIntent(c.getPackageManager(), pkg);
             if (pkg.equals(Prefs.ALL_APPS)) intent.putExtra(HomeActivity.EXTRA_ALL_APPS, true);
@@ -225,6 +236,40 @@ final class RemoteKeys {
     }
 
     private static final String VIEW_INPUTS = "com.android.tv.action.VIEW_INPUTS";
+
+    /**
+     * What TCL's TV button opens, on a thread of its own: the system waits for onKeyEvent on every key, and the live TV
+     * lookup (HomeApps and HomeMode loading, PackageManager, TvInputManager) is the slowest thing a button does here.
+     * First what the stock home screen sends for this button, which makes TCL's TV app tune the antenna and open its
+     * guide (a C7L: the same log lines as in Original mode); else live TV. Nothing may escape: a crash would be the
+     * key service's. It doesn't follow Home Settings > Live TV button: the key service reads no settings (:keys).
+     */
+    private static void openTclTv(Context app) {
+        new Thread(() -> {
+            try {
+                Intent guide = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("app://com.tcl.tv/epg"))
+                        .setClassName("com.tcl.tv", "com.tcl.player.TVActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    app.startActivity(guide);
+                    AppLog.w("remote key " + TclRemote.KEY_TV + " -> TV guide");
+                    return;
+                } catch (RuntimeException ex) {   // ActivityNotFoundException and SecurityException among them
+                    AppLog.w("remote target unavailable: TV guide (" + ex.getClass().getSimpleName() + ")");
+                }
+                Intent live = HomeApps.liveTv(app);
+                AppLog.w("remote key " + TclRemote.KEY_TV + " -> live TV" + (live == null ? " (none on this TV)" : ""));
+                if (live != null) app.startActivity(live.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException ex) {
+                AppLog.w("remote target unavailable: live TV (" + ex.getClass().getSimpleName() + ")");
+            }
+        }, "tcl-tv").start();
+    }
+
+    /** The key comes from the TCL remote whose TV button was read (looked up only for that key code). */
+    private static boolean tclTvButton(KeyEvent e) {
+        InputDevice device = InputDevice.getDevice(e.getDeviceId());
+        return device != null && TclRemote.liveTv(e.getKeyCode(), e.getScanCode(), device.getVendorId(), device.getProductId());
+    }
 
     /** The key comes from the onn remote that was read (only for our keys: the others never look it up). */
     private static boolean onnRemote(KeyEvent e) {

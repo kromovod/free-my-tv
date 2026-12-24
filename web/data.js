@@ -71,13 +71,17 @@ var Prefs = (function () {
     /** The Schedule theme's two times, in minutes since midnight (the end may be the earlier one: dark across midnight). */
     darkFrom: function () { return minuteOfDay(pick('darkFrom', 1140), 1140); },
     darkUntil: function () { return minuteOfDay(pick('darkUntil', 390), 390); },
-    /** Background blur: 0 low, 1 medium (how it always was), 2 high. */
-    blur: function () { var b = pick('blur', 1); return b === 0 || b === 2 ? b : 1; },
+    /** Background blur: 0 low, 1 medium (how it always was), 2 high, 3 off. */
+    blur: function () { var b = pick('blur', 1); return b === 0 || b === 2 || b === 3 ? b : 1; },
     weather: function () { return pick('weather', true); },
     /** OK on the screensaver opens the title it shows, in its app; any other key only closes it (off by default). */
     saverWatch: function () { return pick('saverWatch', false) === true; },
-    /** The time at the end of the top buttons' row while the picks show (Home Settings > Small clock, off by default). */
+    /** The time at the end of the top buttons' row while the picks show (Home Settings > Small clock, on by default). */
     cornerClock: function () { return pick('cornerClock', true) === true; },
+    /** Home Settings > Top of the screen: the picks, or the big clock in their place, as on Android (#89). */
+    topClock: function () { return pick('topClock', false) === true; },
+    /** Thick focus frame: a white frame around the focused app, on the shelf and in All Apps (#630, off by default). */
+    thickFocus: function () { return pick('thickFocus', false) === true; },
     /** What the screensaver shows: 'photos' (the picks' photos, as it always has) or 'clock' (a clock and the weather). */
     saver: function () { return pick('saver', 'photos') === 'clock' ? 'clock' : 'photos'; },
     /** Dimming over the picture, for a dark room: 'off', 'low', 'medium', 'high' or 'auto' (medium at night). */
@@ -98,6 +102,8 @@ var Prefs = (function () {
     },
     /** The shelf_apps of the build that last set the shelf, so a new one wins once over the TV's choice. */
     shelfConfig: function () { return pick('shelfConfig', ''); },
+    /** LG: come back to Free My TV when an app opened from here is closed (off until turned on, #432). */
+    returnApp: function () { return pick('returnApp', false) === true; },
     /** The weather's city, picked on the TV (Home Settings → City), or config.properties' (or the time zone's). */
     city: function () { return pick('city', Place.city); },
     latitude: function () { return pick('latitude', Place.lat); },
@@ -131,7 +137,9 @@ var Prefs = (function () {
       if (off) list.push(key);
       this.set('servicesOff', list);
     },
-    openPicks: function () { return pick('openPicks', CONFIG.openPicksIn === 'nuvio' ? 'nuvio' : 'apps'); },
+    jellyfinServer: function () { return String(pick('jellyfinServer', CONFIG.jellyfinServer || '')).trim(); },
+    jellyfinServerOnTV: function () { return v.jellyfinServer !== undefined; },
+    openPicks: function () { return pick('openPicks', ['nuvio', 'litefin'].indexOf(CONFIG.openPicksIn) >= 0 ? CONFIG.openPicksIn : 'apps'); },
     /** The input the first top button opens, picked on the TV (Home Settings > Live TV button): 'live' (Live TV),
      * 'hdmi1'..'hdmi4' or, on Samsung, 'tvplus' (Samsung TV Plus). */
     boxInput: function () {
@@ -379,6 +387,14 @@ var Data = (function () {
   /** A service whose app is on the TV and that the person hasn't switched off in Home Settings (Picks from). */
   function usable(key) { return !!appFor(key) && !Prefs.serviceOff(key); }
 
+  function litefin() {
+    if (TV.name !== 'webos') return null;
+    for (var i = 0; i < installed.length; i++) if (/litefin/i.test(installed[i].id) || /^litefin\b/i.test(installed[i].title)) return installed[i];
+    return null;
+  }
+
+  function jellyfinPicks() { return !!KEY && Prefs.openPicks() === 'litefin' && !!litefin() && Jellyfin.signedIn(); }
+
   /** The streaming services whose app is on this TV, as {key, name}, for Home Settings. */
   function services() {
     var out = [];
@@ -599,10 +615,12 @@ var Data = (function () {
   var cache = stored('recs') || {};
   var picks = cache.picks || [], listAt = cache.listAt || 0, period = cache.period, listLang = cache.lang || '', stamp = cache.stamp || '';
   var traktActivity = cache.traktActivity || '', traktCheckedAt = cache.traktCheckedAt || 0;
+  var serverActivity = cache.serverActivity || '', serverCheckedAt = cache.serverCheckedAt || 0;
   var fetchingRecs = false, failedAt = 0, failedFor = '', recsError = '';
 
   function saveRecs() {
-    store('recs', {picks: picks, listAt: listAt, period: period, lang: listLang, stamp: stamp, traktActivity: traktActivity, traktCheckedAt: traktCheckedAt});
+    store('recs', {picks: picks, listAt: listAt, period: period, lang: listLang, stamp: stamp, traktActivity: traktActivity, traktCheckedAt: traktCheckedAt,
+      serverActivity: serverActivity, serverCheckedAt: serverCheckedAt});
   }
 
   function hourPeriod(d) {
@@ -613,7 +631,7 @@ var Data = (function () {
   function sourceStamp() {
     // Trakt's part only when signed in: without it the stamp is what it was, so an update fetches nothing again.
     var s = KEY.length + ':' + KEY.slice(-6) + ':' + REGION + (Prefs.hideAnimation() ? ':no-animation' : '') + (KIDS ? ':kids' : '')
-        + (Trakt.stamp() ? ':' + Trakt.stamp() : '');
+        + (Trakt.stamp() ? ':' + Trakt.stamp() : '') + (jellyfinPicks() ? ':' + Jellyfin.stamp() : '');
     for (var i = 0; i < SERVICES.length; i++) s += usable(SERVICES[i][1]) ? '1' : '0';
     return s;
   }
@@ -624,6 +642,13 @@ var Data = (function () {
     return (cut > 0 ? t.slice(0, cut) : t).replace(/^\s+|\s+$/g, '');
   }
 
+  /** Signed in to Jellyfin, but its first list didn't come: the picks from before stay until it does. */
+  function serverFailed() {
+    if (!failedAt || failedFor !== sourceStamp()) return false;
+    for (var i = 0; i < picks.length; i++) if (picks[i].source === 'jellyfin') return false;
+    return true;
+  }
+
   /**
    * This hour's picks (Prefs.cards()): movies ("movie"), shows ("tv") or both (null). Signed in to Trakt, as on Android
    * (Recs.now): what they're in the middle of first (as Trakt orders it), up to 2 in 5 cards, then their watchlist and
@@ -631,14 +656,15 @@ var Data = (function () {
    * set each hour, never two from the same franchise.
    */
   function now(kind) {
-    var progress = [], liked = [], list = [], keyless = !KEY;
+    var progress = [], liked = [], list = [], keyless = !KEY, server = jellyfinPicks() && !serverFailed();
     if (keyless && (KIDS || !Prefs.keylessPicks())) return list;
     for (var i = 0; i < picks.length; i++) {
       var p = picks[i];
       // The other source's list (a key typed or removed a moment ago) isn't shown while this one's is on its way.
       if ((p.source === 'tvmaze') !== keyless) continue;
+      if ((p.source === 'jellyfin') !== server) continue;
       if (KIDS && !kidsOk(p)) continue;
-      if ((kind === null || kind === p.kind) && (!p.detailed || (p.app && usable(p.app)))) {
+      if ((kind === null || kind === p.kind) && (!p.detailed || server || (p.app && usable(p.app)))) {
         (p.mine === 'progress' ? progress : p.mine === 'liked' ? liked : list).push(p);
       }
     }
@@ -716,13 +742,18 @@ var Data = (function () {
       } else if (p.kind === 'tv' && o.number_of_seasons > 0) {
         parts.push(plural('plural|one:{n} season|other:{n} seasons', o.number_of_seasons));
       }
-      var wp = o['watch/providers'], here = wp && wp.results && wp.results[REGION], flat = here && here.flatrate;
+      p.animated = animated({genre_ids: (o.genres || []).map(function (g) { return g.id; })});
       p.app = null;
-      for (var i = 0; flat && i < flat.length && !p.app; i++) {
-        var s = service(flat[i].provider_name, flat[i].provider_id);
-        if (s && usable(s[1])) { p.app = s[1]; p.service = s[4]; }
+      if (p.source === 'jellyfin') {
+        parts.push(I18N.name('Jellyfin'));
+      } else {
+        var wp = o['watch/providers'], here = wp && wp.results && wp.results[REGION], flat = here && here.flatrate;
+        for (var i = 0; flat && i < flat.length && !p.app; i++) {
+          var s = service(flat[i].provider_name, flat[i].provider_id);
+          if (s && usable(s[1])) { p.app = s[1]; p.service = s[4]; }
+        }
+        if (p.service && p.app) parts.push(I18N.name(p.service));
       }
-      if (p.service && p.app) parts.push(I18N.name(p.service));
       if (p.tag) parts.unshift(p.tag);   // Trakt's ("Up next: S2 E5", "On your watchlist"), first, as on Android
       p.meta = parts.join(' · ');
       title(p, o, function () {
@@ -759,8 +790,18 @@ var Data = (function () {
     if (!o.backdrop_path) return;
     if (Prefs.hideAnimation() && animated(o)) return;
     if (KIDS && (o.adult || badGenre(o.genre_ids))) return;
-    list.push({id: o.id, kind: kind, title: kind === 'movie' ? o.title : o.name, backdrop: o.backdrop_path, poster: o.poster_path || '', meta: '', app: null, detailed: false});
+    list.push(onServer({id: o.id, kind: kind, title: kind === 'movie' ? o.title : o.name, backdrop: o.backdrop_path, poster: o.poster_path || '', meta: '', app: null, detailed: false}));
   }
+
+  var serverItems = null;
+
+  function onServer(p) {
+    var item = serverItems && serverItems[keyOf(p)];
+    if (item) { p.source = 'jellyfin'; p.jellyfinId = item; }
+    return p;
+  }
+
+  function wanted(p) { return serverItems ? p.source === 'jellyfin' : !!p.app; }
 
   function keyOf(p) { return p.kind + ':' + p.id; }
 
@@ -817,9 +858,10 @@ var Data = (function () {
       }
       each(todo, function (t, next) {
         if (full(t)) { next(); return; }
-        var k = t.key.split(':'), p = {id: +k[1], kind: k[0], title: '', backdrop: '', poster: '', meta: '', app: null, detailed: false, tag: t.tag, mine: t.mine};
+        var k = t.key.split(':'), p = onServer({id: +k[1], kind: k[0], title: '', backdrop: '', poster: '', meta: '', app: null, detailed: false, tag: t.tag, mine: t.mine});
+        if (serverItems && !wanted(p)) { next(); return; }
         details(p, function (e) {
-          if (!e && p.app && p.backdrop && !full(t)) { t.into.push(p); if (t.mine === 'progress') got[p.kind]++; }
+          if (!e && wanted(p) && p.backdrop && !full(t)) { t.into.push(p); if (t.mine === 'progress') got[p.kind]++; }
           next();
         });
       }, function () {
@@ -833,50 +875,143 @@ var Data = (function () {
   }
 
   function fetchList(done) {
-    traktPicks(function (watched, ours) { fetchTmdb(watched, ours, done); });
+    if (!jellyfinPicks()) {
+      serverItems = null;
+      traktPicks(function (watched, ours) { fetchTmdb(watched, ours, done); });
+      return;
+    }
+    Jellyfin.library(function (err, titles) {
+      if (err) { done(err); return; }
+      serverItems = {};
+      var series = {};
+      for (var i = 0; i < titles.length; i++) {
+        serverItems[keyOf(titles[i])] = titles[i].item;
+        if (titles[i].kind === 'tv') series[titles[i].item] = titles[i].id;
+      }
+      Jellyfin.continuing(function (err2, list) {
+        serverActivity = err2 ? '' : activityOf(list);
+        serverCheckedAt = Date.now();
+        continuePicks(err2 ? [] : list, series, function (going) {
+          traktPicks(function (watched, ours) {
+            var mine = {};
+            for (var g = 0; g < going.length; g++) mine[keyOf(going[g])] = true;
+            fetchServer(titles, watched, going.concat(ours.filter(function (x) { return !mine[keyOf(x)]; })), done);
+          });
+        });
+      });
+    });
+  }
+
+  function activityOf(list) { return list.map(function (c) { return c.item + (c.paused ? '' : '+'); }).join(','); }
+
+  function continuePicks(list, series, done) {
+    var out = [];
+    each(list, function (c, next) {
+      var p = {id: c.movie || series[c.series], kind: c.movie ? 'movie' : 'tv', title: '', backdrop: '', poster: '', meta: '', app: null,
+        detailed: false, tag: continueTag(c), mine: 'progress', source: 'jellyfin', jellyfinId: c.item, play: true};
+      if (!p.id) { next(); return; }
+      details(p, function (e) {
+        if (!e && p.backdrop && (!KIDS || kidsOk(p))) out.push(p);
+        next();
+      });
+    }, function () { done(out); });
+  }
+
+  function continueTag(c) {
+    if (c.movie) return tr('Continue watching');
+    var at = {s: c.season, e: c.episode};
+    return c.paused ? trf('Continue: S{s} E{e}', at) : trf('Up next: S{s} E{e}', at);
+  }
+
+  var TRENDING_PAGES = [1, 2, 3], NEWEST_PER_KIND = 8, PICKS_MAX = 24;
+
+  function fetchServer(titles, watched, ours, done) {
+    var hot = {movie: [], tv: []}, newest = {movie: [], tv: []};
+    function keepDetailed(p, into, next) {
+      details(p, function (e) {
+        if (!e && p.backdrop && (!KIDS || kidsOk(p)) && !(Prefs.hideAnimation() && p.animated)) into.push(p);
+        next();
+      });
+    }
+    each(['movie', 'tv'], function (kind, next) {
+      var found = [];
+      each(TRENDING_PAGES, function (page, n) {
+        tmdb('/trending/' + kind + '/week?language=' + lang() + '&page=' + page, function (e, r) {
+          for (var j = 0; !e && j < r.results.length; j++) if (!watched[kind + ':' + r.results[j].id]) addPick(found, r.results[j], kind);
+          n();
+        });
+      }, function () {
+        each(found.filter(wanted), function (p, n) { keepDetailed(p, hot[kind], n); }, next);
+      });
+    }, function () {
+      var seen = {}, fill = [], counts = {movie: 0, tv: 0};
+      ours.concat(hot.movie, hot.tv).forEach(function (p) { seen[keyOf(p)] = true; });
+      for (var k = 0; k < titles.length; k++) {
+        var x = titles[k], key = keyOf(x);
+        if (seen[key] || watched[key] || counts[x.kind] >= NEWEST_PER_KIND) continue;
+        counts[x.kind]++;
+        fill.push(onServer({id: x.id, kind: x.kind, title: '', backdrop: '', poster: '', meta: '', app: null, detailed: false}));
+      }
+      each(fill, function (p, n) { keepDetailed(p, newest[p.kind], n); }, function () {
+        var list = ours.slice(), taken = {};
+        for (var o = 0; o < list.length; o++) taken[keyOf(list[o])] = true;
+        alternate(list, taken, hot.movie, hot.tv, ours.length + PICKS_MAX);
+        alternate(list, taken, newest.movie, newest.tv, ours.length + PICKS_MAX);
+        if (!list.length) { done(new Error('none of the Jellyfin server\'s titles are on TMDB')); return; }
+        picks = list;
+        done(null);
+      });
+    });
   }
 
   function fetchTmdb(watched, ours, done) {
+    // Both lists: TMDB's movie list for a region can come back empty while its TV list is full (GB, Dec 2026; #596).
     tmdb('/watch/providers/movie?language=' + lang() + '&watch_region=' + REGION, function (err, res) {
-      if (err) { done(err); return; }
-      var ids = [];
-      for (var i = 0; res.results && i < res.results.length; i++) {
-        var s = service(res.results[i].provider_name, res.results[i].provider_id);
-        if (s && usable(s[1])) ids.push(res.results[i].provider_id);
-      }
-      if (!ids.length) { done(new Error("none of the TV's streaming apps are on TMDB (or switched on in Picks from)")); return; }
-      var common = '&language=' + lang() + '&watch_region=' + REGION + '&with_watch_monetization_types=flatrate&include_adult=false'
-          + '&sort_by=popularity.desc&with_watch_providers=' + encodeURIComponent(ids.join('|'))
-          + (Prefs.hideAnimation() || KIDS ? '&without_genres=' + (Prefs.hideAnimation() ? [ANIMATION] : []).concat(KIDS ? KIDS_OUT : []).join(',') : '');
-      // TMDB filters movies by rating itself (up to 10 is L or 10; one value only, it takes no list); shows only here,
-      // with kidsOnly, which checks the movies again: a title can carry a second, higher rating.
-      var kidsMovies = KIDS ? '&certification_country=BR&certification.lte=10' : '';
-      var hot = {movie: [], tv: []}, fresh = {movie: [], tv: []};
-      each(['movie', 'tv'], function (kind, next) {
-        tmdb('/trending/' + kind + '/week?language=' + lang(), function (e, r) {
-          var candidates = [];
-          for (var j = 0; !e && j < r.results.length && j < 16; j++) addPick(candidates, r.results[j], kind);
-          // Trending is only kept when it's on one of the TV's apps: the details say where (and, for kids, its rating).
-          each(candidates, function (p, n) {
-            if (watched[keyOf(p)]) { n(); return; }   // seen already (Trakt)
-            details(p, function (de) { if (!de && p.app && (!KIDS || kidsOk(p))) hot[kind].push(p); n(); });
-          }, next);
-        });
-      }, function () {
-        tmdb('/discover/movie?vote_count.gte=30&primary_release_date.gte=' + day(-365) + '&primary_release_date.lte=' + day(0) + common + kidsMovies, function (e1, r1) {
-          for (var j = 0; !e1 && j < r1.results.length; j++) if (!watched['movie:' + r1.results[j].id]) addPick(fresh.movie, r1.results[j], 'movie');
-          tmdb('/discover/tv?vote_count.gte=20&air_date.gte=' + day(-90) + '&air_date.lte=' + day(0) + common, function (e2, r2) {
-            for (var k = 0; !e2 && k < r2.results.length; k++) if (!watched['tv:' + r2.results[k].id]) addPick(fresh.tv, r2.results[k], 'tv');
-            kidsOnly(fresh.movie, function (movies) {
-              kidsOnly(fresh.tv, function (shows) {
-                var list = ours.slice(), seen = {};
-                for (var o = 0; o < list.length; o++) seen[keyOf(list[o])] = true;
-                alternate(list, seen, hot.movie, hot.tv, ours.length + 24);
-                alternate(list, seen, movies, shows, ours.length + 24);
-                if (!list.length) { done(new Error('TMDB returned no recommendations')); return; }
-                picks = list;
-                done(null);
-              });
+      tmdb('/watch/providers/tv?language=' + lang() + '&watch_region=' + REGION, function (err2, res2) {
+        if (err && err2) { done(err); return; }
+        providerPicks((!err && res.results || []).concat(!err2 && res2.results || []), watched, ours, done);
+      });
+    });
+  }
+
+  function providerPicks(all, watched, ours, done) {
+    var ids = [];
+    for (var i = 0; i < all.length; i++) {
+      var s = service(all[i].provider_name, all[i].provider_id);
+      if (s && usable(s[1]) && ids.indexOf(all[i].provider_id) < 0) ids.push(all[i].provider_id);
+    }
+    if (!ids.length) { done(new Error("none of the TV's streaming apps are on TMDB (or switched on in Picks from)")); return; }
+    var common = '&language=' + lang() + '&watch_region=' + REGION + '&with_watch_monetization_types=flatrate&include_adult=false'
+        + '&sort_by=popularity.desc&with_watch_providers=' + encodeURIComponent(ids.join('|'))
+        + (Prefs.hideAnimation() || KIDS ? '&without_genres=' + (Prefs.hideAnimation() ? [ANIMATION] : []).concat(KIDS ? KIDS_OUT : []).join(',') : '');
+    // TMDB filters movies by rating itself (up to 10 is L or 10; one value only, it takes no list); shows only here,
+    // with kidsOnly, which checks the movies again: a title can carry a second, higher rating.
+    var kidsMovies = KIDS ? '&certification_country=BR&certification.lte=10' : '';
+    var hot = {movie: [], tv: []}, fresh = {movie: [], tv: []};
+    each(['movie', 'tv'], function (kind, next) {
+      tmdb('/trending/' + kind + '/week?language=' + lang(), function (e, r) {
+        var candidates = [];
+        for (var j = 0; !e && j < r.results.length && j < 16; j++) addPick(candidates, r.results[j], kind);
+        // Trending is only kept when it's on one of the TV's apps: the details say where (and, for kids, its rating).
+        each(candidates, function (p, n) {
+          if (watched[keyOf(p)]) { n(); return; }   // seen already (Trakt)
+          details(p, function (de) { if (!de && p.app && (!KIDS || kidsOk(p))) hot[kind].push(p); n(); });
+        }, next);
+      });
+    }, function () {
+      tmdb('/discover/movie?vote_count.gte=30&primary_release_date.gte=' + day(-365) + '&primary_release_date.lte=' + day(0) + common + kidsMovies, function (e1, r1) {
+        for (var j = 0; !e1 && j < r1.results.length; j++) if (!watched['movie:' + r1.results[j].id]) addPick(fresh.movie, r1.results[j], 'movie');
+        tmdb('/discover/tv?vote_count.gte=20&air_date.gte=' + day(-90) + '&air_date.lte=' + day(0) + common, function (e2, r2) {
+          for (var k = 0; !e2 && k < r2.results.length; k++) if (!watched['tv:' + r2.results[k].id]) addPick(fresh.tv, r2.results[k], 'tv');
+          kidsOnly(fresh.movie, function (movies) {
+            kidsOnly(fresh.tv, function (shows) {
+              var list = ours.slice(), seen = {};
+              for (var o = 0; o < list.length; o++) seen[keyOf(list[o])] = true;
+              alternate(list, seen, hot.movie, hot.tv, ours.length + 24);
+              alternate(list, seen, movies, shows, ours.length + 24);
+              if (!list.length) { done(new Error('TMDB returned no recommendations')); return; }
+              picks = list;
+              done(null);
             });
           });
         });
@@ -990,16 +1125,7 @@ var Data = (function () {
     var stale = st !== stamp || p !== period || t - listAt > 6 * 3600000 || t < listAt || !picks.length || listLang !== I18N.lang;
     var wanted = all(), missing = false;
     for (var i = 0; i < wanted.length; i++) missing = missing || !wanted[i].detailed;
-    // Signed in to Trakt: every 10 minutes one small request (last_activities) says whether the account changed
-    // (marked watched, added to the watchlist); then the list comes again. Not for TVmaze's picks: Trakt's need a key.
-    if (!stale && !missing && KEY && Trakt.signedIn() && (t - traktCheckedAt > TRAKT_EVERY || t < traktCheckedAt)) {
-      traktCheckedAt = t;
-      Trakt.activity(function (err, a) {
-        if (!err && a && a !== traktActivity) { listAt = 0; refreshRecs(); } else saveRecs();
-      });
-      return;
-    }
-    if (!stale && !missing) return;
+    if (!stale && !missing) { checkActivity(t); return; }
     fetchingRecs = true;
     function finish(err) {
       fetchingRecs = false;
@@ -1027,6 +1153,28 @@ var Data = (function () {
     }
   }
 
+  var SERVER_EVERY = 60000;
+
+  function checkActivity(t) {
+    if (!jellyfinPicks() || (t - serverCheckedAt <= SERVER_EVERY && t >= serverCheckedAt)) { checkTrakt(t); return; }
+    serverCheckedAt = t;
+    Jellyfin.continuing(function (err, list) {
+      if (!err && activityOf(list) !== serverActivity) { listAt = 0; refreshRecs(); return; }
+      saveRecs();
+      checkTrakt(t);
+    });
+  }
+
+  // Signed in to Trakt: every 10 minutes one small request (last_activities) says whether the account changed
+  // (marked watched, added to the watchlist); then the list comes again. Not for TVmaze's picks: Trakt's need a key.
+  function checkTrakt(t) {
+    if (!KEY || !Trakt.signedIn() || (t - traktCheckedAt <= TRAKT_EVERY && t >= traktCheckedAt)) return;
+    traktCheckedAt = t;
+    Trakt.activity(function (err, a) {
+      if (!err && a && a !== traktActivity) { listAt = 0; refreshRecs(); } else saveRecs();
+    });
+  }
+
   /** This hour's picks for the three tabs, without repeats (the screensaver shows them too). */
   function all() {
     var out = [], seen = {}, kinds = [null, 'movie', 'tv'];
@@ -1050,6 +1198,8 @@ var Data = (function () {
     refresh: function () { refreshWeather(); refreshAir(); refreshRecs(); },
     /** Signed in or out of Trakt (or a code to show): the picks come again with it, or without. */
     traktChanged: function () { refreshRecs(); changed(); },
+    jellyfinChanged: function () { refreshRecs(); changed(); },
+    litefin: litefin,
     settingsChanged: function () { changed(); },
     findCity: findCity,
     /** Another city picked: its weather now (none shown until it comes). */

@@ -123,6 +123,7 @@ final class Recs {
         // Russia (TMDB's watch providers for RU)
         {"okko", "okko", "ru.more.play"},
         {"kinopoisk", "kinopoisk", "ru.kinopoisk.tv"},
+        {"kinopoisk", "kinopoisk", "ru.kinopoisk.yandex.tv"},   // Yandex TV's build
         {"premier", "premier", "gpm.tnt_premier"},
         {"amediateka", "amediateka", "ru.amediateka"},
         {"more tv", "wink", "ru.rt.video.app.tv"},   // TMDB: "More TV" (more.tv is part of Rostelecom's Wink now)
@@ -618,6 +619,66 @@ final class Recs {
         });
     }
 
+    private final ExecutorService sharpIo = Executors.newSingleThreadExecutor();   // not behind the lists' downloads
+    private final java.util.ArrayDeque<Backdrop> sharpened = new java.util.ArrayDeque<>();   // the newest last
+    private Backdrop sharpWant;
+
+    /**
+     * Background blur off: is `b`, the backdrop of the pick going behind the screen, ready to be drawn sharp? If not,
+     * its photo is read at the UI's size on another thread, and the listeners are told when it's there. Only the two
+     * last ones keep theirs (the one on screen and the one fading out: 8 MB each at 1080p), never every card's.
+     */
+    boolean sharpReady(Pick p, Backdrop b) {
+        if (blur != Backdrop.SHARP || !light || b.sharpFailed) return true;
+        if (b.sharp != null) {
+            synchronized (sharpened) {   // behind the screen again: the other one goes first
+                if (sharpened.peekLast() != b && sharpened.remove(b)) sharpened.add(b);
+            }
+            return true;
+        }
+        synchronized (sharpened) {
+            if (sharpWant == b) return false;
+            sharpWant = b;
+        }
+        File f = imageFile(p);
+        sharpIo.execute(() -> {
+            synchronized (sharpened) {
+                if (sharpWant != b) return;   // the focus moved on meanwhile
+            }
+            Bitmap sharp = null;
+            try {
+                Bitmap src = decode(f, null);
+                if (src != null) sharp = Backdrop.sharp(src);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                AppLog.w("sharp background: " + e.getMessage());
+            }
+            synchronized (sharpened) {
+                if (sharpWant == b) sharpWant = null;
+                b.sharp = blur == Backdrop.SHARP ? sharp : null;
+                b.sharpFailed = sharp == null;
+                if (b.sharp != null) sharpened.add(b);
+                while (sharpened.size() > 2) sharpened.poll().sharp = null;
+            }
+            notifyListeners();
+        });
+        return false;
+    }
+
+    /** The photo in `f`, read at about the UI's size (never smaller); `size` receives its own width and height. */
+    private static Bitmap decode(File f, int[] size) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(f.getPath(), opts);
+        if (size != null) {
+            size[0] = opts.outWidth;
+            size[1] = opts.outHeight;
+        }
+        opts.inSampleSize = 1;
+        while (opts.outWidth / (opts.inSampleSize * 2) >= Backdrop.W) opts.inSampleSize *= 2;
+        opts.inJustDecodeBounds = false;
+        return BitmapFactory.decodeFile(f.getPath(), opts);
+    }
+
     /** Background blur (Prefs.blur()): the ready images are rebuilt with it. */
     void setBlur(int value) {
         synchronized (images) {   // with loadImage's check: nothing built for the old one gets in afterwards
@@ -625,6 +686,10 @@ final class Recs {
             blur = value;
             images.clear();
             posters.clear();
+        }
+        synchronized (sharpened) {   // the one on screen keeps its own until the new one takes its place
+            sharpened.clear();
+            sharpWant = null;
         }
     }
 
@@ -726,13 +791,38 @@ final class Recs {
 
     // MARK: - TMDB
 
+    /**
+     * TMDB's services in your region, from its movie list and its TV list: the movie list of a region can come back
+     * empty while the TV list is full (GB in December 2026, #596). One of the two failing leaves the other.
+     */
+    private JSONArray providers() throws Exception {
+        JSONArray all = new JSONArray();
+        Set<Integer> seen = new HashSet<>();
+        Exception failed = null;
+        int read = 0;
+        for (String kind : new String[] {"movie", "tv"}) {
+            try {
+                JSONArray list = get("/watch/providers/" + kind + "?language=" + lang() + "&watch_region=" + REGION).getJSONArray("results");
+                read++;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject o = list.getJSONObject(i);
+                    if (seen.add(o.optInt("provider_id"))) all.put(o);
+                }
+            } catch (Exception e) {
+                if (failed == null) failed = e;
+            }
+        }
+        if (read == 0) throw failed;
+        return all;
+    }
+
     private void fetchList(int p, Map<String, Pick> known) throws Exception {
         // Whether a service we know is on the TV (and not hidden): with none, and none found by name, the error says so.
         boolean any = false;
         for (String[] s : SERVICES) any |= installed(s[2]);
         // The services the TV has, by their TMDB ids in your region.
         Map<Integer, String[]> services = new HashMap<>();
-        JSONArray providers = get("/watch/providers/movie?language=" + lang() + "&watch_region=" + REGION).getJSONArray("results");
+        JSONArray providers = providers();
         // The TV's other apps by name: a service SERVICES doesn't know is theirs when the names are the same.
         Map<String, String[]> apps = new HashMap<>();
         Set<String> knownPkgs = new HashSet<>();
@@ -1425,15 +1515,10 @@ final class Recs {
         File f = imageFile(p);
         try {
             download(p);
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(f.getPath(), bounds);
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = 1;
-            while (bounds.outWidth / (opts.inSampleSize * 2) >= Backdrop.W) opts.inSampleSize *= 2;
-            Bitmap b = BitmapFactory.decodeFile(f.getPath(), opts);
+            int[] size = new int[2];
+            Bitmap b = decode(f, size);
             if (b == null) throw new IOException("unreadable image");
-            AppLog.w("backdrop \u201c" + p.title + "\u201d: " + bounds.outWidth + "×" + bounds.outHeight + " → " + Backdrop.W + "×" + Backdrop.H);
+            AppLog.w("backdrop \u201c" + p.title + "\u201d: " + size[0] + "×" + size[1] + " → " + Backdrop.W + "×" + Backdrop.H);
             boolean forLight = light;
             int level = blur;
             Backdrop backdrop = Backdrop.make(b, forLight, level);

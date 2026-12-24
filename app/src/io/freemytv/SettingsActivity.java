@@ -161,7 +161,8 @@ public class SettingsActivity extends Activity {
 
     static final class SettingsView extends View implements Choreographer.FrameCallback {
         private static final int MAIN = 0, HOME_CHOICE = 1, HOME_SETTINGS = 2, REMOTE_KEYS = 3, PICKER = 4, SHELF_EDIT = 5,
-                POWER = 6, TMDB_KEY = 7, PICKS = 8, PICK_FROM = 9, WATCH_APPS = 10;
+                POWER = 6, TMDB_KEY = 7, PICKS = 8, PICK_FROM = 9, WATCH_APPS = 10,
+                NOTES = 11;
         private static final float LIST_ROW_H = 68, LIST_ROW_GAP = 6;
         private static final int PICK_VISIBLE = 9;
         private static final float LIST_X = 1000, LIST_R = 1824, LIST_TOP = 186, ROW_GAP = 8, CHOICE_H = 104;
@@ -229,6 +230,8 @@ public class SettingsActivity extends Activity {
         private int whyScreen = -1, whyScroll = -1;
         private String liveButtonText;   // Home Settings > Live TV button's value (liveButtonValue)
         private int liveButtonAt;
+        private String powerOnText;   // Home Settings > At power-on's value (powerOnValue)
+        private int powerOnAt;
         private int sleepLeft;     // the sleep timer's minutes left, read with the state, not on every frame
         private int whyState = -1;
         private String errorShown;
@@ -254,12 +257,14 @@ public class SettingsActivity extends Activity {
                 if (!running) return;
                 clampHomeScroll();
                 state = HomeMode.state(getContext());
+                checkDebugging();
                 fireService = HomeMode.fireServiceOn(getContext());
                 sleepLeft = SleepTimer.minutesLeft(getContext());
                 hasKey = Recs.hasKey(getContext());
                 recs = Recs.status(getContext());
                 String updatesWas = updatesValue();
                 updates = Updates.state(getContext());
+                readNotes();
                 if (screen == HOME_SETTINGS && pickScroll + focus == updatesRow() && !updatesWas.equals(updatesValue())) {
                     spoken.focusMoved();   // TalkBack reads the Updates row's new value
                 }
@@ -291,7 +296,7 @@ public class SettingsActivity extends Activity {
                 wasBusy = nowBusy;
                 // Redrawn only when something shown changed: also My Photos' count (Immich's arrive while it shows) and
                 // the minute (the notices' "{n} min ago").
-                String stamp = state.toString() + recs.toString() + updates.toString() + ":" + sleepLeft + ":" + whyNow
+                String stamp = state.toString() + recs.toString() + updates.toString() + ":" + notesVersion + notesUnread + ":" + sleepLeft + ":" + whyNow
                         + ":" + hasKey + ":" + pendingAt + ":" + stalled + ":" + busy() + ":" + updatesValue()
                         + ":" + (Trakt.available() ? traktValue() : "") + ":" + (Plex.available() ? watchValue(Plex.PKG) : "")
                         + ":" + System.currentTimeMillis() / 60_000
@@ -314,6 +319,7 @@ public class SettingsActivity extends Activity {
             setFocusable(true);
             setContentDescription("Free My TV");
             installed = Updates.installedVersion(a);
+            readNotes();
             // TalkBack: one item per row, id = row + 1.
             spoken = new Spoken(this, new Spoken.Source() {
                 @Override public void items(List<Integer> out) { for (int i = 1; i <= rowCount(); i++) out.add(i); }
@@ -414,6 +420,7 @@ public class SettingsActivity extends Activity {
                     if (row >= keyRowIds.length) return "";
                     // TalkBack can't see the drawn text: the first row also says what the key is for and how to get one.
                     return row == 0 && keyHelp != null ? keyLabel(keyRowIds[0]) + ". " + keyHelp : keyLabel(keyRowIds[row]);
+                case NOTES: return notesSpoken();
                 default:
                     return "";
             }
@@ -421,6 +428,10 @@ public class SettingsActivity extends Activity {
 
         private RectF rowBox(int row) {
             float top, height;
+            if (screen == NOTES) {   // one item: the whole text
+                focusBox.set(LIST_X * k, LIST_TOP * k, LIST_R * k, NOTES_BOTTOM * k);
+                return focusBox;
+            }
             if (screen == MAIN) {
                 top = MAIN_TOP + row * (ROW_H + MAIN_GAP);
                 height = ROW_H;
@@ -440,7 +451,7 @@ public class SettingsActivity extends Activity {
             running = true;
             whyRows = null;
             clampHomeScroll();
-            liveButtonText = null;   // the device on the port may have another name by now
+            liveButtonText = powerOnText = null;   // the device on the port may have another name by now
             startedAt = SystemClock.uptimeMillis();
             lastNanos = 0;
             handler.post(poll);
@@ -574,6 +585,7 @@ public class SettingsActivity extends Activity {
                 case PICKS: return picksLabels().length;
                 case PICK_FROM: return Math.min(PICK_VISIBLE, services.size());
                 case WATCH_APPS: return Math.min(PICK_VISIBLE, listSize());
+                case NOTES: return 1;
                 default: return Prefs.KEYS.length;
             }
         }
@@ -588,6 +600,7 @@ public class SettingsActivity extends Activity {
                 pop[i].target = i == focus && i < rowCount() ? 1 : 0;
                 moving |= pop[i].step(dt);
             }
+            if (screen == NOTES) moving |= notesScroll.step(dt);
             // Frames only while something moves; whatever changes the screen calls invalidate(), which starts them again.
             if (running && moving && !framePending) {
                 framePending = true;
@@ -620,6 +633,7 @@ public class SettingsActivity extends Activity {
             else if (screen == TMDB_KEY) drawKey(c);
             else if (screen == PICK_FROM) drawServices(c);
             else if (screen == WATCH_APPS) drawWatchApps(c);
+            else if (screen == NOTES) drawNotes(c);
             else drawList(c);
             c.restoreToCount(save);
         }
@@ -648,6 +662,7 @@ public class SettingsActivity extends Activity {
                 } else if (i >= 2) {
                     float cw = Symbols.width(getContext(), "chevron_right", 22 * k);
                     Symbols.draw(getContext(), c, "chevron_right", right - cw / 2, rowRect.centerY(), 22 * k, blend(0x66FFFFFF, 0x991C1C1E, f));
+                    if (i == 2 && notesUnread) drawDot(c, right - cw - 22 * k);   // What's new is in Home Settings
                 } else if (i == 0 && working) {
                     // Switching: the current step in place of the value, with the spinning arc.
                     String text = busyText.isEmpty() ? Ui.tr("Starting…") : busyText;
@@ -922,6 +937,10 @@ public class SettingsActivity extends Activity {
         }
 
         private void wheel(int dir) {
+            if (screen == NOTES) {
+                scrollNotes(dir);
+                return;
+            }
             int before = pickScroll + focus;
             if (scrolling()) {
                 if (dir > 0 && pickScroll + rowCount() < listSize()) pickScroll++;
@@ -938,6 +957,10 @@ public class SettingsActivity extends Activity {
 
         boolean onKey(KeyEvent e) {
             boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+            if (screen == NOTES && (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP || e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                if (down) scrollNotes(e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);
+                return true;
+            }
             switch (e.getKeyCode()) {
                 case KeyEvent.KEYCODE_DPAD_UP:
                     if (down && screen == HOME_SETTINGS && full(pickScroll + focus) == TOP_ROW) commitWatch();
@@ -958,7 +981,8 @@ public class SettingsActivity extends Activity {
                     if (down && screen == SHELF_EDIT) {
                         moveShelfApp(e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
                         spoken.focusMoved();   // TalkBack reads the new value or place
-                    } else if (down && (screen == HOME_SETTINGS || screen == REMOTE_KEYS || screen == POWER || screen == PICKS || screen == PICK_FROM)) {
+                    } else if (down && (screen == HOME_SETTINGS || screen == REMOTE_KEYS || screen == POWER || screen == PICKS
+                            || screen == PICK_FROM)) {
                         adjust(e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
                     }
                     whyRows = null;   // a value or the rows' order changed: what each row needs may have too
@@ -1008,6 +1032,8 @@ public class SettingsActivity extends Activity {
                                 screen = PICKS;
                             } else if (screen == WATCH_APPS) {
                                 showSettingsRow(shownRow(WATCH_ROW));
+                            } else if (screen == NOTES) {
+                                showSettingsRow(notesRow());
                             } else {
                                 focus = screen == HOME_SETTINGS ? 2 : screen == SHELF_EDIT
                                         ? (editingTop ? 4 : editingInputs ? 5 : 3)
@@ -1031,23 +1057,23 @@ public class SettingsActivity extends Activity {
                 CLOCKS = {"auto", "24", "12"};
         /** Home Settings: language, temperature, theme, its two times (only with the Schedule theme), background blur,
          *  clock, my photos, sounds, top of the screen, picks, Continue Watching's apps, watch from the screensaver,
-         *  Android apps, folders in All Apps, status icons, Bluetooth audio, Recent Apps, at power-on, Live TV button,
-         *  burn-in protection, weather, city, forecast, now playing, Home Assistant (only on builds with its address),
-         *  the performance card, then the small clock, export and import settings, the TMDB and Watchmode keys and
-         *  updates (the last row). These are the full list's numbers: `full` and `shownRow` convert from and to the
-         *  rows on screen (the rows after the performance card are counted from the end of the list on screen:
-         *  smallClockRow, exportRow, keyRow...). */
+         *  Android apps, folders in All Apps, app options, status icons, Bluetooth audio, Recent Apps, at power-on, Live TV button,
+         *  burn-in protection, thick focus frame, weather, city, forecast, now playing, Home Assistant (only on builds with its address),
+         *  the performance card, then the small clock, export and import settings, the
+         *  TMDB and Watchmode keys, updates and, once a check has brought a release's notes, What's new (the last row).
+         *  These are the full list's numbers: `full` and `shownRow` convert from and to the rows on screen (the rows
+         *  after the performance card are counted from the end of the list on screen: smallClockRow, exportRow, keyRow...). */
         private static final int DARK_FROM_ROW = 3, DARK_UNTIL_ROW = 4, BLUR_ROW = 5, CLOCK_ROW = 6, PHOTOS_ROW = 7,
                 SOUNDS_ROW = 8, TOP_ROW = 9, PICKS_ROW = 10, WATCH_ROW = 11, SAVER_ROW = 12, ANDROID_APPS_ROW = 13,
-                FOLDERS_ROW = 14, STATUS_ICONS_ROW = 15, BLUETOOTH_ROW = 16, RECENTS_ROW = 17, POWER_ON_ROW = 18,
-                LIVE_BUTTON_ROW = 19, BURN_IN_ROW = 20, WEATHER_ROW = 21, CITY_ROW = 22, FORECAST_ROW = 23, PLAYING_ROW = 24,
-                HOME_ROW = Config.HOME_ASSISTANT ? 25 : -1, STATS_ROW = Config.HOME_ASSISTANT ? 26 : 25;
+                FOLDERS_ROW = 14, APP_OPTIONS_ROW = 15, STATUS_ICONS_ROW = 16, BLUETOOTH_ROW = 17, RECENTS_ROW = 18,
+                POWER_ON_ROW = 19, LIVE_BUTTON_ROW = 20, BURN_IN_ROW = 21, FOCUS_ROW = 22, WEATHER_ROW = 23, CITY_ROW = 24,
+                FORECAST_ROW = 25, PLAYING_ROW = 26, HOME_ROW = Config.HOME_ASSISTANT ? 27 : -1,
+                STATS_ROW = Config.HOME_ASSISTANT ? 28 : 27;
         /** No "home" on Xiaomi TVs: their remote sends one Home press as a burst of presses (HomeView.BURST_MS). */
         private static final String[] RECENTS = RemoteKeys.XIAOMI ? new String[] {"off", "drawer"}
                 : new String[] {"off", "drawer", "home"};
         /** Home Settings rows on screen at once (what fits above the hints at 1080p); a longer list scrolls. */
         private static final int SETTINGS_VISIBLE = 10;
-
 
         /** Home Settings got shorter under the focus (the Schedule rows went): the scroll and the focus stay inside the list. */
         private void clampHomeScroll() {
@@ -1107,12 +1133,14 @@ public class SettingsActivity extends Activity {
             l.add(Ui.tr("Watch from the screensaver"));
             l.add(Ui.tr("Android apps"));
             l.add(Ui.tr("Folders in All Apps"));
+            l.add(Ui.tr("App options"));
             l.add(Ui.tr("Status icons"));   // before the weather widget: City and Forecast are the widget's
             l.add(Ui.tr("Bluetooth audio"));
             l.add(Ui.tr("Recent Apps"));
             l.add(Ui.tr("At power-on"));
             l.add(Ui.tr("Live TV button"));
             l.add(Ui.tr("Burn-in protection"));
+            l.add(Ui.tr("Thick focus frame"));
             l.add(Ui.tr("Weather widget"));
             l.add(Ui.tr("City"));
             l.add(Ui.tr("Forecast"));
@@ -1125,12 +1153,18 @@ public class SettingsActivity extends Activity {
             l.add(Ui.tr("TMDB key"));
             l.add(Ui.tr("Watchmode key"));
             l.add(Ui.tr("Updates"));
+            if (!notes.isEmpty()) l.add(Ui.tr("What's new"));
             return l.toArray(new String[0]);
         }
 
-        /** The Updates row: the last one, after the keys. */
+        /** The Updates row, after the keys: the last one until there are notes to read. */
         private int updatesRow() {
-            return settingLabels().length - 1;
+            return settingLabels().length - (notes.isEmpty() ? 1 : 2);
+        }
+
+        /** What's new, the last row; -1 while no check has brought a release's notes. */
+        private int notesRow() {
+            return notes.isEmpty() ? -1 : settingLabels().length - 1;
         }
 
         private int keyRow() {
@@ -1220,7 +1254,7 @@ public class SettingsActivity extends Activity {
                 v[DARK_UNTIL_ROW] = minutes(Prefs.darkUntil());
             }
             int blur = Prefs.blur();
-            v[BLUR_ROW] = blur == 0 ? Ui.tr("blur|Low") : blur == 2 ? Ui.tr("blur|High") : Ui.tr("blur|Medium");
+            v[BLUR_ROW] = blur == 0 ? Ui.tr("blur|Low") : blur == 2 ? Ui.tr("blur|High") : blur == Backdrop.SHARP ? Ui.tr("Off") : Ui.tr("blur|Medium");
             int photos = Photos.files(getContext()).size();
             v[PHOTOS_ROW] = photos == 0 ? Ui.tr("photos|None")
                     : Prefs.photos() ? Ui.plural("plural|one:{n} photo|other:{n} photos", photos) : Ui.tr("Off");
@@ -1238,12 +1272,17 @@ public class SettingsActivity extends Activity {
             String rec = Prefs.recents();
             v[RECENTS_ROW] = rec.equals("home") ? Ui.tr("recents|Drawer and Home twice") : rec.equals("drawer") ? Ui.tr("recents|In the drawer") : Ui.tr("Off");
             String power = Prefs.powerOn();
-            v[POWER_ON_ROW] = power.equals("home") ? Ui.tr("power|Home screen") : power.equals("live") ? liveButtonValue() : Ui.tr("TV's choice");
+            v[POWER_ON_ROW] = power.equals("home") ? Ui.tr("power|Home screen") : power.equals("live") ? liveButtonValue()
+                    : power.equals("input") ? powerOnValue() : Ui.tr("TV's choice");
             v[LIVE_BUTTON_ROW] = liveButtonValue();
             v[ANDROID_APPS_ROW] = onOff(Prefs.androidApps());
             v[FOLDERS_ROW] = onOff(Prefs.appFolders());
+            String options = Prefs.appOptions();
+            v[APP_OPTIONS_ROW] = options.equals("all") ? Ui.tr("options|In All Apps and on the shelf")
+                    : options.equals("apps") ? Ui.tr("options|In All Apps") : Ui.tr("Off");
             v[STATUS_ICONS_ROW] = onOff(Prefs.statusIcons());
             v[BURN_IN_ROW] = onOff(Prefs.burnIn());
+            v[FOCUS_ROW] = onOff(Prefs.thickFocus());
             v[BLUETOOTH_ROW] = onOff(Prefs.bluetoothAudio());
             v[WEATHER_ROW] = onOff(Prefs.weather());
             v[CITY_ROW] = !cityStatus.isEmpty() ? cityStatus : Prefs.city().isEmpty() ? "—" : Prefs.city();
@@ -1251,12 +1290,15 @@ public class SettingsActivity extends Activity {
             v[PLAYING_ROW] = onOff(Prefs.nowPlaying());
             if (HOME_ROW >= 0) v[HOME_ROW] = onOff(HomeAssistant.on(getContext()));
             v[STATS_ROW] = onOff(Prefs.stats());
-            v[full(smallClockRow())] = onOff(Prefs.cornerClock());
+            // v is the full list (shown() takes the two Schedule rows out): the rows counted from the end go through full().
+            v[full(smallClockRow())] = !Prefs.cornerClock() ? Ui.tr("Off")
+                    : Prefs.cornerWeather() ? Ui.tr("On, with the weather") : Ui.tr("On");
             v[full(exportRow())] = "›";
             v[full(importRow())] = "›";
-            v[v.length - 3] = keyValue(Recs.key());
-            v[v.length - 2] = keyValue(Recs.watchmodeKey());
-            v[v.length - 1] = updatesValue();
+            v[full(keyRow())] = keyValue(Recs.key());
+            v[full(watchmodeRow())] = keyValue(Recs.watchmodeKey());
+            v[full(updatesRow())] = updatesValue();
+            if (notesRow() >= 0) v[full(notesRow())] = notesVersion;
             return shown(v);
         }
 
@@ -1272,6 +1314,41 @@ public class SettingsActivity extends Activity {
                 liveButtonAt = Prefs.version;
             }
             return liveButtonText;
+        }
+
+        /** At power-on's own HDMI input, by its name, read as liveButtonValue is. Not listed now: nothing would open. */
+        private String powerOnValue() {
+            if (powerOnText == null || powerOnAt != Prefs.version) {
+                HomeApps.Item box = HomeApps.powerOnItem(getContext());
+                powerOnText = box != null ? box.label : Ui.tr("TV's choice");
+                powerOnAt = Prefs.version;
+            }
+            return powerOnText;
+        }
+
+        /**
+         * At power-on's next choice: the TV's, our home screen, what the Live TV button opens, then each HDMI input the TV
+         * lists (#598), without the one the Live TV button already names there.
+         */
+        private void stepPowerOn(int dir) {
+            Context c = getContext();
+            List<String[]> choices = new ArrayList<>();
+            choices.add(new String[] {"tv", ""});
+            choices.add(new String[] {"home", ""});
+            String power = Prefs.powerOn();
+            boolean live = Capabilities.missing(c, Capabilities.NEED_LIVE_BUTTON) == null || power.equals("live");
+            if (live) choices.add(new String[] {"live", ""});
+            for (HomeApps.Item it : HomeApps.allInputs(c)) {
+                if (it.inputId == null || live && it.inputId.equals(Prefs.liveButton()) && !it.inputId.equals(Prefs.powerOnInput())) continue;
+                choices.add(new String[] {"input", it.inputId});
+            }
+            int at = 0;
+            for (int i = 0; i < choices.size(); i++) {
+                String[] x = choices.get(i);
+                if (x[0].equals(power) && (!power.equals("input") || x[1].equals(Prefs.powerOnInput()))) at = i;
+            }
+            String[] next = choices.get((at + dir + choices.size()) % choices.size());
+            Prefs.setPowerOn(next[0], next[1]);
         }
 
         /** "auto", then English and every language with a catalogue. */
@@ -1298,7 +1375,7 @@ public class SettingsActivity extends Activity {
                     return full(pickScroll + i) == PLAYING_ROW ? Capabilities.NEED_LISTENER
                             : full(pickScroll + i) == HOME_ROW ? Capabilities.NEED_HOME_ASSISTANT
                             : full(pickScroll + i) == BLUETOOTH_ROW ? Capabilities.NEED_BLUETOOTH
-                            : full(pickScroll + i) == POWER_ON_ROW ? Capabilities.NEED_LIVE_BUTTON
+                            : full(pickScroll + i) == POWER_ON_ROW ? Capabilities.NEED_POWER_ON
                             : full(pickScroll + i) == LIVE_BUTTON_ROW ? Capabilities.NEED_HDMI
                             : full(pickScroll + i) == SAVER_ROW ? Capabilities.NEED_SCREENSAVER : null;
                 case POWER: {
@@ -1320,7 +1397,7 @@ public class SettingsActivity extends Activity {
         /** The CVTE sources arrived (#577): forget what the rows were judged by, so this frame sees them. */
         void sourcesArrived() {
             whyRows = null;
-            liveButtonText = null;
+            liveButtonText = powerOnText = null;
             postInvalidate();
         }
 
@@ -1499,11 +1576,13 @@ public class SettingsActivity extends Activity {
         }
 
         private String[] listLabels() {
-            return screen == REMOTE_KEYS ? keyLabels() : screen == POWER ? powerLabels() : screen == PICKS ? picksLabels() : settingLabels();
+            return screen == REMOTE_KEYS ? keyLabels() : screen == POWER ? powerLabels() : screen == PICKS ? picksLabels()
+                    : settingLabels();
         }
 
         private String[] listValues() {
-            return screen == REMOTE_KEYS ? keyValues() : screen == POWER ? powerValues() : screen == PICKS ? picksValues() : settingValues();
+            return screen == REMOTE_KEYS ? keyValues() : screen == POWER ? powerValues() : screen == PICKS ? picksValues()
+                    : settingValues();
         }
 
         private static String onOff(boolean on) {
@@ -1527,6 +1606,7 @@ public class SettingsActivity extends Activity {
             if (RemoteKeys.JVC_SKYWORTH) return new String[] {Ui.tr("Inputs"), Ui.tr("Settings button")};
             if (RemoteKeys.PHILIPS_GTV) return new String[] {Ui.tr("Settings button"), Ui.tr("All Apps button"), Ui.tr("TV Guide button"),
                     Ui.tr("Netflix button"), Ui.tr("YouTube button"), Ui.tr("Prime Video button")};
+            if (RemoteKeys.HAIER) return new String[] {Ui.tr("Settings button")};
             if (RemoteKeys.HISENSE) return new String[] {Ui.tr("Prime Video button"), Ui.tr("YouTube button"),
                     Ui.tr("Disney+ button"), Ui.tr("All Apps button"), Ui.tr("Settings button"), Ui.tr("Profile button")};
             if (RemoteKeys.VESTEL) return new String[] {Ui.tr("Netflix button"), Ui.tr("YouTube button"),
@@ -1577,7 +1657,7 @@ public class SettingsActivity extends Activity {
                 appPkgs.add(Prefs.QUICK_SETTINGS);
                 appLabels.add(Ui.tr("Quick Settings"));
             }
-            if (RemoteKeys.TCL || RemoteKeys.PHILIPS_GTV || RemoteKeys.SONY) {
+            if (RemoteKeys.TCL || RemoteKeys.PHILIPS_GTV || RemoteKeys.SONY || RemoteKeys.HAIER) {
                 if (!RemoteKeys.SONY) {
                     appPkgs.add(Prefs.QUICK_PANEL);
                     appLabels.add(Ui.tr("Quick Settings"));
@@ -1652,7 +1732,10 @@ public class SettingsActivity extends Activity {
             }
             int row = full(pickScroll + focus);
             if (pickScroll + focus == smallClockRow()) {   // after the performance card, before the Backup rows
-                Prefs.setCornerClock(!Prefs.cornerClock());
+                // Off, On, On with the weather (the weather beside the time, while the weather widget is on).
+                int at = !Prefs.cornerClock() ? 0 : Prefs.cornerWeather() ? 2 : 1, to = (at + dir + 3) % 3;
+                Prefs.setCornerClock(to > 0);
+                Prefs.setCornerWeather(to == 2);
                 spoken.focusMoved();   // TalkBack reads the row's new value
                 return;
             }
@@ -1683,7 +1766,7 @@ public class SettingsActivity extends Activity {
                     Prefs.setDarkUntil((Prefs.darkUntil() + dir * 30 + 1440) % 1440);
                     SleepOverlay.update(getContext());
                     break;
-                case BLUR_ROW: Prefs.setBlur((Prefs.blur() + dir + 3) % 3); break;
+                case BLUR_ROW: Prefs.setBlur((Prefs.blur() + dir + 4) % 4); break;
                 case CLOCK_ROW: {
                     int at = java.util.Arrays.asList(CLOCKS).indexOf(Prefs.clockFormat());
                     Prefs.setClockFormat(CLOCKS[(at + dir + CLOCKS.length) % CLOCKS.length]);
@@ -1707,11 +1790,9 @@ public class SettingsActivity extends Activity {
                     Prefs.setRecents(RECENTS[(at + dir + RECENTS.length) % RECENTS.length]);
                     break;
                 }
-                case POWER_ON_ROW: {   // read at the next full start (HomeMode.bootCheck, HomeActivity)
-                    int at = java.util.Arrays.asList(Prefs.POWER_ON).indexOf(Prefs.powerOn());
-                    Prefs.setPowerOn(Prefs.POWER_ON[(at + dir + Prefs.POWER_ON.length) % Prefs.POWER_ON.length]);
+                case POWER_ON_ROW:   // read at the next full start (HomeMode.bootCheck, HomeActivity)
+                    stepPowerOn(dir);
                     return;
-                }
                 case LIVE_BUTTON_ROW: {   // Live TV, then every HDMI input the TV lists (the drawer's, dimmed ones too)
                     List<String> ids = new ArrayList<>();
                     ids.add("");
@@ -1721,12 +1802,20 @@ public class SettingsActivity extends Activity {
                     return;   // nothing the weather depends on
                 }
                 case ANDROID_APPS_ROW: Prefs.setAndroidApps(!Prefs.androidApps()); break;
+                case FOCUS_ROW:
+                    Prefs.setThickFocus(!Prefs.thickFocus());
+                    return;   // nothing the weather depends on
                 case BURN_IN_ROW:
                     Prefs.setBurnIn(!Prefs.burnIn());
                     return;   // nothing the weather depends on
                 case FOLDERS_ROW:   // off: the folders made are kept for when it's on again
                     Prefs.setAppFolders(!Prefs.appFolders());
                     return;   // nothing the weather depends on
+                case APP_OPTIONS_ROW: {
+                    int at = java.util.Arrays.asList(Prefs.APP_OPTIONS).indexOf(Prefs.appOptions());
+                    Prefs.setAppOptions(Prefs.APP_OPTIONS[(at + dir + Prefs.APP_OPTIONS.length) % Prefs.APP_OPTIONS.length]);
+                    return;   // nothing the weather depends on
+                }
                 case STATUS_ICONS_ROW: {
                     boolean on = !Prefs.statusIcons();
                     Prefs.setStatusIcons(on);
@@ -1750,9 +1839,7 @@ public class SettingsActivity extends Activity {
                     if (!Prefs.homeAssistant()) HomeAssistant.forget(getContext());
                     return;
                 case STATS_ROW: Prefs.setStats(!Prefs.stats()); break;
-                default:
-                    if (row >= keyRow()) return;   // the keys and Updates act on OK only
-                    break;
+                default: return;   // Backup, the keys and Updates act on OK only
             }
             HomeData.get(getContext()).settingsChanged();
         }
@@ -1817,6 +1904,110 @@ public class SettingsActivity extends Activity {
         private boolean updating() {
             return Updates.busy(updates) || System.currentTimeMillis() - Math.max(checkAskedAt, installAskedAt) < 10_000;
         }
+
+        // MARK: - What's new (the latest release's notes, #631)
+
+        private static final float NOTES_BOTTOM = 960, NOTES_STEP = 220;
+        private List<String> notes = new ArrayList<>();   // ReleaseNotes.lines: empty until a check brought them
+        private String notesVersion = "";
+        private boolean notesUnread;    // a newer version's, not opened yet: a small dot, nothing that moves
+        private long notesAt = -1;      // the file's time when it was last read
+        private StaticLayout notesLayout;
+        private final Spring notesScroll = new Spring(0.32f, 1, 0);
+
+        /** Read again only when the file changed (poll runs every 2 s). */
+        private void readNotes() {
+            Context c = getContext();
+            long at = Updates.notesFile(c).lastModified();
+            if (at == notesAt) return;
+            notesAt = at;
+            JSONObject o = Updates.notes(c);
+            List<String> lines = ReleaseNotes.lines(o.optString("body"));
+            if (lines.isEmpty() && screen == NOTES) return;   // never an empty page under the person's eyes
+            notes = lines;
+            notesVersion = o.optString("version");
+            notesUnread = !notes.isEmpty() && Updates.notesUnread(c, notesVersion, installed);
+            notesLayout = null;
+            whyRows = null;   // a row more, or less
+        }
+
+        private void openNotes() {
+            screen = NOTES;
+            focus = 0;
+            pickScroll = 0;
+            notesScroll.snap(0);
+            if (notesUnread) Updates.notesRead(getContext(), notesVersion);
+            notesUnread = false;
+        }
+
+        /** The text, built once per size and version: titles stronger, the list hanging from its dots. */
+        private StaticLayout notesLayout() {
+            int width = Math.round((LIST_R - LIST_X - 60) * k);
+            if (notesLayout != null && notesLayout.getWidth() == width) return notesLayout;
+            android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder();
+            for (String line : notes) {
+                char kind = line.charAt(0);
+                int from = b.length();
+                b.append(kind == '-' ? "•\t" : "").append(line, 1, line.length()).append('\n');
+                if (kind == '-') {
+                    int hang = Math.round(26 * k);
+                    b.setSpan(new android.text.style.LeadingMarginSpan.Standard(0, hang), from, b.length(), 0);
+                    b.setSpan(new android.text.style.TabStopSpan.Standard(hang), from, b.length(), 0);
+                }
+                if (kind == '#') b.setSpan(new android.text.style.ForegroundColorSpan(0xF2FFFFFF), from, b.length(), 0);
+                int gap = b.length();   // half a line between paragraphs
+                b.append('\n');
+                b.setSpan(new android.text.style.RelativeSizeSpan(kind == '#' ? 0.3f : 0.5f), gap, b.length(), 0);
+            }
+            notesLayout = StaticLayout.Builder.obtain(b, 0, b.length(), notice, width).setLineSpacing(4 * k, 1).build();
+            return notesLayout;
+        }
+
+        private float notesMax() {
+            return Math.max(0, notesLayout().getHeight() - (NOTES_BOTTOM - LIST_TOP - 20) * k);
+        }
+
+        private void scrollNotes(int dir) {
+            notesScroll.target = Math.max(0, Math.min(notesMax(), notesScroll.target + dir * NOTES_STEP * k));
+            invalidate();
+        }
+
+        private String notesSpoken() {
+            StringBuilder b = new StringBuilder(Ui.tr("What's new")).append(' ').append(notesVersion);
+            for (String line : notes) b.append(". ").append(line, 1, line.length());
+            return b.toString();
+        }
+
+        private void drawNotes(Canvas c) {
+            float x = LIST_X * k + 30 * k, top = (LIST_TOP + 20) * k, bottom = NOTES_BOTTOM * k;
+            c.drawText(Ui.tr("What's new") + "  " + notesVersion, x, (LIST_TOP - 24) * k, keyHeading);
+            StaticLayout text = notesLayout();
+            c.save();
+            c.clipRect(x, top, LIST_R * k, bottom);
+            c.translate(x, top - notesScroll.value);
+            text.draw(c);
+            c.restore();
+            float max = notesMax();
+            if (max > 0) {   // where we are in it
+                float bar = (LIST_R - 6) * k, tall = bottom - top, thumb = Math.max(60 * k, tall * tall / text.getHeight());
+                float at = top + (tall - thumb) * Ui.clamp(notesScroll.value / max);
+                white.setAlpha(38);
+                c.drawRoundRect(bar, top, bar + 5 * k, bottom, 2.5f * k, 2.5f * k, white);
+                white.setAlpha(150);
+                c.drawRoundRect(bar, at, bar + 5 * k, at + thumb, 2.5f * k, 2.5f * k, white);
+                white.setAlpha(255);
+            }
+            String hint = (max > 0 ? "▲ ▼  ·  " : "") + (Updates.ready(updates, installed)
+                    ? Ui.tr("OK installs it; Android asks first.") + "  ·  " : "") + Ui.tr("Back closes.");
+            c.drawText(hint, x, bottom + 48 * k, rowSub);
+        }
+
+        private void drawDot(Canvas c, float cx) {
+            dot.setColor(0xFF0A84FF);
+            c.drawCircle(cx, rowRect.centerY(), 7 * k, dot);
+        }
+
+        private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         // MARK: - TMDB key (from a phone through KeyPage's QR code, or typed with the remote)
 
@@ -2675,7 +2866,8 @@ public class SettingsActivity extends Activity {
             String[] labels = listLabels();
             String[] values = listValues();
             Paint heading = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
-            c.drawText(keys ? Ui.tr("Remote Buttons") : screen == POWER ? Ui.tr("Sleep Timer") : screen == PICKS ? Ui.tr("Picks") : Ui.tr("Home Settings"),
+            c.drawText(keys ? Ui.tr("Remote Buttons") : screen == POWER ? Ui.tr("Sleep Timer") : screen == PICKS ? Ui.tr("Picks")
+                    : Ui.tr("Home Settings"),
                     LIST_X * k + 30 * k, (LIST_TOP - 24) * k, heading);
             float pitch = LIST_ROW_H + LIST_ROW_GAP;
             int from = keys ? 0 : Math.min(pickScroll, Math.max(0, labels.length - rowCount()));
@@ -2694,11 +2886,16 @@ public class SettingsActivity extends Activity {
                 float base = rowRect.centerY() + Ui.halfCap(rowLabel);
                 c.drawText(labels[from + i], rowRect.left + 30 * k, base, rowLabel);
                 float right = rowRect.right - 30 * k;
-                if (!keys && !locked && full(from + i) == WATCH_ROW) {
+                boolean opens = screen == HOME_SETTINGS && full(from + i) == WATCH_ROW;
+                if (!keys && !locked && opens) {
                     float cw = Symbols.width(getContext(), "chevron_right", 22 * k);
                     Symbols.draw(getContext(), c, "chevron_right", right - cw / 2, rowRect.centerY(), 22 * k,
                             blend(watchOff ? 0x33FFFFFF : 0x66FFFFFF, watchOff ? 0x331C1C1E : 0x991C1C1E, f));
                     right -= cw + 16 * k;
+                }
+                if (notesUnread && screen == HOME_SETTINGS && from + i == notesRow()) {
+                    drawDot(c, right - 7 * k);
+                    right -= 30 * k;
                 }
                 // A long value (an update that failed, a city) stops short of its label.
                 float room = right - rowRect.left - 70 * k - rowLabel.measureText(labels[from + i]);
@@ -2713,12 +2910,14 @@ public class SettingsActivity extends Activity {
             c.drawText(where + (screen == HOME_SETTINGS && full(from + focus) == PHOTOS_ROW ? (ImmichPhotos.configured(getContext())
                     ? Ui.tr("OK chooses where they come from: default, Immich or an album.")
                     : Photos.files(getContext()).isEmpty()
-                    ? Ui.tr("Send them from a computer: see “Your own photos” in the README.")
+                    ? Ui.tr("OK: send them from your phone.")
                     : Ui.tr("OK opens them; the arrows turn them on or off."))
                     : screen == POWER && powerRow() != P_SHOW && unavailable(focus) == null ? Ui.tr("OK opens the list. ← → change the value.")
                     : screen == HOME_SETTINGS && full(from + focus) == POWER_ON_ROW && unavailable(focus) == null
                     ? Ui.tr("Only after a full start, not from standby.")
                     : screen == HOME_SETTINGS && full(from + focus) == FOLDERS_ROW ? Ui.tr("In All Apps, hold OK on an app or a folder.")
+                    : screen == HOME_SETTINGS && full(from + focus) == APP_OPTIONS_ROW
+                    ? Ui.tr("Hold OK on an app to stop, clear or uninstall it.")
                     : screen == HOME_SETTINGS && full(from + focus) == BURN_IN_ROW
                     ? Ui.tr("For OLED TVs: the screen shifts a few pixels every 90 seconds.")
                     : screen == HOME_SETTINGS && from + focus == exportRow() ? Ui.tr("OK saves your choices to a file. No keys go in it.")
@@ -2726,13 +2925,14 @@ public class SettingsActivity extends Activity {
                     : screen == HOME_SETTINGS && (from + focus == keyRow() || from + focus == watchmodeRow()) ? Ui.tr("OK: send it from your phone, or type it.")
                     : screen == HOME_SETTINGS && from + focus == updatesRow() ? (Updates.ready(updates, installed)
                     ? Ui.tr("OK installs it; Android asks first.") : Ui.tr("OK checks for a new version."))
+                    : screen == HOME_SETTINGS && from + focus == notesRow() ? Ui.tr("OK opens it.")
                     : Ui.tr("OK or the arrows change the value.")), LIST_X * k + 30 * k, hy, hint);
             if (keys) {
                 c.drawText(RemoteKeys.KTC ? Ui.tr("Netflix, YouTube and Prime Video: the TV itself controls those buttons.")
                         : RemoteKeys.SONY ? Ui.tr("Sony default: the button opens what it always did.")
                         : RemoteKeys.VESTEL ? Ui.tr("Vestel default: the button opens what it always did.")
                         : RemoteKeys.PHILIPS_GTV ? Ui.tr("Philips default: the button opens what it always did.")
-                        : RemoteKeys.STEM_NETFLIX || RemoteKeys.JVC_SKYWORTH || RemoteKeys.XIAOMI_AFKR0
+                        : RemoteKeys.STEM_NETFLIX || RemoteKeys.JVC_SKYWORTH || RemoteKeys.XIAOMI_AFKR0 || RemoteKeys.HAIER
                         ? Ui.tr("The other buttons: the TV itself controls them.")
                         : RemoteKeys.XIAOMI ? Ui.tr("Xiaomi default: the button opens what it always did.")
                         : RemoteKeys.HISENSE ? Ui.tr("Netflix: the TV itself controls that button.")
@@ -2776,6 +2976,26 @@ public class SettingsActivity extends Activity {
             }, "AdbPort").start();
         }
 
+        private boolean debuggingAsked; // once per Settings screen: Cancel isn't asked again until it opens anew
+
+        /**
+         * In Free My TV mode with debugging off and port 5555 closed, the boot check, an update's check, *Original*
+         * and the watchdog can't reach the TV's ADB: offered here too, not only when a mode is chosen (a Yandex TV
+         * updated with it off got only "Couldn't check Free My TV").
+         */
+        private void checkDebugging() {
+            Context c = getContext();
+            if (debuggingAsked || HomeMode.AMAZON || HomeMode.phone(c) || busy() || debuggingOn(c)) return;
+            if (!HomeMode.FREE.equals(state.optString("mode"))) return;
+            debuggingAsked = true;
+            new Thread(() -> {
+                boolean open = Adb.listening();
+                post(() -> {
+                    if (!open && isAttachedToWindow() && running) askDebugging(Ui.tr("Free My TV checks the home screen and brings back the original through the TV's own debugging. Turn on USB debugging in Developer options."));
+                });
+            }, "AdbPort").start();
+        }
+
         private void startSwitch(String mode) {
             requestedAt = HomeMode.request(getContext(), mode);
             pendingAt = SystemClock.uptimeMillis();
@@ -2789,9 +3009,13 @@ public class SettingsActivity extends Activity {
 
         /** Debugging is off: offers the TV's Developer options, where it is turned on. */
         private void askDebugging() {
+            askDebugging(Ui.tr("Free My TV changes the home screen through the TV's own debugging. Turn on USB debugging in Developer options, then come back and choose again."));
+        }
+
+        private void askDebugging(String message) {
             new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle(Ui.tr("USB debugging is off"))
-                    .setMessage(Ui.tr("Free My TV changes the home screen through the TV's own debugging. Turn on USB debugging in Developer options, then come back and choose again."))
+                    .setMessage(message)
                     .setPositiveButton(Ui.tr("Developer options"), (d, which) -> openDeveloperOptions())
                     .setNegativeButton(Ui.tr("Cancel"), null)
                     .show();
@@ -2881,8 +3105,9 @@ public class SettingsActivity extends Activity {
             } else if (screen == HOME_SETTINGS && full(pickScroll + focus) == PHOTOS_ROW && ImmichPhotos.configured(getContext())) {
                 openPhotoSources();
             } else if (screen == HOME_SETTINGS && full(pickScroll + focus) == PHOTOS_ROW) {
-                // My Photos: each one, its place, in the screensaver or not, the home screen's (PhotosActivity)
-                if (!Photos.files(getContext()).isEmpty()) activity.startActivity(new Intent(activity, PhotosActivity.class));
+                // My Photos: each one, its place, in the screensaver or not, the home screen's (PhotosActivity); with none
+                // yet, its Import photos button
+                activity.startActivity(new Intent(activity, PhotosActivity.class));
                 return;
             } else if (screen == HOME_SETTINGS && pickScroll + focus == exportRow()) {
                 exportSettings();
@@ -2892,6 +3117,11 @@ public class SettingsActivity extends Activity {
                 return;
             } else if (screen == HOME_SETTINGS && pickScroll + focus == updatesRow()) {
                 updateNow();
+                return;
+            } else if (screen == HOME_SETTINGS && pickScroll + focus == notesRow()) {
+                openNotes();
+            } else if (screen == NOTES) {
+                if (Updates.ready(updates, installed)) updateNow();
                 return;
             } else if (screen == HOME_SETTINGS && (pickScroll + focus == keyRow() || pickScroll + focus == watchmodeRow())) {
                 openKeyScreen(pickScroll + focus == watchmodeRow());

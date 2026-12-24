@@ -113,6 +113,7 @@ final class HomeApps {
         {"netflix", "Netflix", "com.netflix.ninja", "E50914", "", "1"},
         {"youtube", "YouTube", "com.google.android.youtube.tv", "FF0033", "play", "1"},
         {"youtube", "YouTube", "com.amazon.firetv.youtube", "FF0033", "play", "1"},
+        {"youtube", "YouTube", "com.yandex.tv.ytplayer", "FF0033", "play", "1"},     // Yandex TV's own build ("YouTube.com"): no banner, a wide icon
         {"prime", "Prime Video", "com.amazon.amazonvideo.livingroom", "1A98FF", "tint", "0.96"},
         {"prime", "Prime Video", "com.amazon.firebat", "1A98FF", "tint", "0.96"},
         {"prime", "Prime Video", "com.amazon.avod", "1A98FF", "tint", "0.96"},
@@ -131,6 +132,7 @@ final class HomeApps {
         {"peacock", "Peacock", "com.peacock.peacockfiretv", "6E55DC", "", "1"},
         {"globoplay", "Globoplay", "com.globo.globotv", "FF5A1F", "tint", "1"},
         {"kinopoisk", "Кинопоиск", "ru.kinopoisk.tv", "FF5500", "white", "1"},
+        {"kinopoisk", "Кинопоиск", "ru.kinopoisk.yandex.tv", "FF5500", "white", "1"},   // Yandex TV's build
         {"okko", "Okko", "ru.more.play", "6D43FF", "", "1"},
         {"premier", "Premier", "gpm.tnt_premier", "FF2D55", "", "1"},
         {"amediateka", "Амедиатека", "ru.amediateka", "E31E24", "", "1"},
@@ -138,8 +140,12 @@ final class HomeApps {
         // Russia's other big services, not in Recs.SERVICES: the picks find one only by its name (Recs.byName).
         {"ivi", "Иви", "ru.ivi.client", "EA1B1B", "", "1"},
         {"start", "START", "ru.start.androidtv", "E4002B", "", "1"},
+        {"start", "START", "ru.start.androidmobile", "E4002B", "", "1"},       // the same app for phones and TVs (RuStore's)
         {"kion", "KION", "ru.mts.mtstv", "8B2FD6", "", "1"},
         {"vkvideo", "VK Видео", "com.vk.tv", "0077FF", "", "1"},
+        {"vklive", "VK Видео Live", "live.vkplay.app", "FF3347", "", "1"},
+        {"rutube", "RUTUBE", "ru.rutube.app", "5B2A86", "", "1"},
+        {"okvideo", "OK Видео", "ru.ok.androidtv", "EE8208", "tint", "1"},
         {"spotify", "Spotify", "com.spotify.tv.android", "1DB954", "", "1"},
         {"rtlplus", "RTL+", "hu.telekomnewmedia.android.rtlmost", "0F2BFF", "", "1"},   // Hungary: RTL+ Magyarország
         {"tv2play", "TV2 Play", "tv2.play.tv", "E0B04F", "", "1"},                    // Hungary: TV2 Csoport
@@ -332,6 +338,7 @@ final class HomeApps {
 
     // MARK: - Top buttons (the round ones at the top right)
 
+    private static final String STORE_AMAZON = "com.amazon.venezia";
     static final String TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_NETWORK = "network", TOP_SETTINGS = "settings",
             TOP_RECENTS = "recents", TOP_STORE = "store", TOP_BLUETOOTH = "bluetooth";
     static final List<String> TOP_DEFAULT = Collections.unmodifiableList(
@@ -364,6 +371,10 @@ final class HomeApps {
             }
             if (TOP_BLUETOOTH.equals(key)) {
                 item.intent = c == null ? null : bluetoothScreen(c);
+                // Where the TV has no such screen (Android TV 9), our own list of paired headphones.
+                if (item.intent == null && c != null && BluetoothPanelActivity.available(c)) {
+                    item.intent = new Intent(c, BluetoothPanelActivity.class);
+                }
                 if (item.intent == null) continue;   // the same: no button where the TV has no such screen
             }
             items.add(item);
@@ -383,26 +394,46 @@ final class HomeApps {
 
     /** Home Settings > Live TV button: the input it opens instead of Live TV, while the TV still lists it; else null. */
     static Item liveButtonInput(Context c) {
-        String id = Prefs.liveButton();
+        return inputById(c, Prefs.liveButton());
+    }
+
+    /** What At power-on opens: the Live TV button's, or the HDMI input picked there; null while the TV doesn't list it. */
+    static Item powerOnItem(Context c) {
+        return Prefs.powerOn().equals("input") ? inputById(c, Prefs.powerOnInput()) : liveButton(c);
+    }
+
+    private static Item inputById(Context c, String id) {
         if (id.isEmpty()) return null;
         for (Item it : allInputs(c)) if (id.equals(it.inputId)) return it;
         return null;
     }
 
+    /**
+     * Stores without Google Play or Amazon's: Yandex TV's own (built in), then RuStore (Russia's, which people install
+     * there). The first one the TV has opens.
+     */
+    private static final String[] OTHER_STORES = {"com.yandex.devices.appstore", "ru.vk.store.tv"};
+
     /** Only native stores with a launcher entry; no browser fallback or package installation. */
     static String storePackage(Context c) {
         PackageManager pm = c.getPackageManager();
-        String first = HomeMode.AMAZON ? "com.amazon.venezia" : "com.android.vending";
-        String second = HomeMode.AMAZON ? "com.android.vending" : "com.amazon.venezia";
+        String first = HomeMode.AMAZON ? STORE_AMAZON : "com.android.vending";
+        String second = HomeMode.AMAZON ? "com.android.vending" : STORE_AMAZON;
         if (launchIntent(pm, first) != null) return first;
-        return launchIntent(pm, second) != null ? second : null;
+        if (launchIntent(pm, second) != null) return second;
+        for (String pkg : OTHER_STORES) if (launchIntent(pm, pkg) != null) return pkg;
+        return null;
     }
 
     /** The screens that can answer the Bluetooth button, the first one the TV has wins (as the quick panel's tile). */
     static Intent[] bluetoothScreens() {
         return new Intent[] {
             new Intent("com.android.tv.settings.DEVICES").setPackage("com.android.tv.settings"),
-            new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)};
+            new Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+            // The 2023 onn (Amlogic, Google TV 14) answers neither: its Remotes & Accessories screen.
+            new Intent("com.android.tv.settings.CONNECTED_DEVICES"),
+            // Last, since it only pairs a new device: the HY320 (Android 11) answers none of the others (#643).
+            new Intent("com.google.android.intent.action.CONNECT_INPUT").setPackage("com.android.tv.settings")};
     }
 
     /** The TV's own Bluetooth screen, by name, or null: only a system app's, so no other app can answer the button. */
@@ -1005,6 +1036,8 @@ final class HomeApps {
         Intent intent, plain = null;
         switch (it.kind) {
             case APP:
+                // Fire TV: Amazon's store hands off to a page of Amazon's launcher, whose window reads as a Home press (#628)
+                if (STORE_AMAZON.equals(it.pkg)) HomeMode.holdHome(a, 6_000);
                 intent = launchIntent(a.getPackageManager(), it.pkg);
                 plain = intent;
                 if (plain != null) plain.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
@@ -1157,6 +1190,12 @@ final class HomeApps {
         String tuner = tunerInput(c);
         Intent mediaTek = launchIntent(pm, "com.mediatek.wwtv.tvcenter");
         if (mediaTek != null && tuner != null) {
+            // Xiaomi's TV Center (com.mitv.livetv, MiTV-MOOQ1) can't read the passthrough URI on a tuner and falls back to
+            // the last source (HDMI); it tunes the antenna from the tuner's channel list.
+            if (mediaTek.getComponent().getClassName().startsWith("com.mitv.")) {
+                return new Intent(Intent.ACTION_VIEW, TvContract.buildChannelsUriForInput(tuner))
+                        .setComponent(mediaTek.getComponent());
+            }
             return new Intent(Intent.ACTION_VIEW, TvContract.buildChannelUriForPassthroughInput(tuner))
                     .setComponent(mediaTek.getComponent());
         }
@@ -1435,7 +1474,12 @@ final class HomeApps {
                     return d;
                 }
             }
-            return pm.getApplicationBanner(pkg);
+            Drawable banner = pm.getApplicationBanner(pkg);
+            if (banner != null) return banner;
+            // No banner, but a banner-shaped icon (Yandex TV's YouTube, 360×200): the logo comes from that.
+            Drawable icon = launch != null && launch.getComponent() != null ? pm.getActivityIcon(launch.getComponent()) : null;
+            if (icon != null && icon.getIntrinsicHeight() > 0 && icon.getIntrinsicWidth() >= 1.5f * icon.getIntrinsicHeight()) return icon;
+            return null;
         } catch (PackageManager.NameNotFoundException | RuntimeException e) {
             return null;
         }
