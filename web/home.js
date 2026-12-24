@@ -847,9 +847,8 @@
 
   function openDrawer() {
     if (!drawerItems.length) return;
-    var tiles = $('tiles').children;
     st.zone = Z.DRAWER;
-    st.drawer = Math.min(drawerItems.length - 1, nearest(document.querySelectorAll('#drawer .key'), centerX(tiles[st.shelf])));
+    st.drawer = firstPort();
     updateFocus();
   }
 
@@ -2172,7 +2171,7 @@
   function restInDrawer() {
     if (!CONFIG.drawerFirst || !drawerItems.length || st.zone !== Z.SHELF) return;
     st.zone = Z.DRAWER;
-    st.drawer = 0;
+    st.drawer = firstPort();
     updateFocus();
   }
 

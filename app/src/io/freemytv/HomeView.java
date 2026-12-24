@@ -2328,12 +2328,25 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawerDirty = true;
     }
 
+    /** The drawer's landing tile: Live TV when it is shown, else the first input, else -1. */
+    private int startInputIndex() {
+        int firstInput = -1;
+        for (int i = 0; i < drawerItems.size(); i++) {
+            int kind = drawerItems.get(i).kind;
+            if (kind == HomeApps.LIVE_TV) return i;
+            if (kind == HomeApps.INPUT && firstInput < 0) firstInput = i;
+        }
+        return firstInput;
+    }
+
     private void openDrawer() {
         if (drawerItems.isEmpty()) return;
         drawerOpen = true;
         drawer.target = 1;
         zone = Z_DRAWER;
-        drawerIndex = shelf.isEmpty() ? 0 : nearest(drawerRects, tileRects[shelfIndex].centerX());
+        int start = startInputIndex();
+        drawerIndex = start >= 0 ? start
+                : shelf.isEmpty() ? 0 : nearest(drawerRects, tileRects[shelfIndex].centerX());
         for (int i = 0; i < drawerFocus.length; i++) drawerFocus[i].snap(i == drawerIndex ? 1 : 0);
         drawerDirty = true;
         readHome();
@@ -2922,17 +2935,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** The drawer on Live TV (the first input that isn't Live TV when the TV has none shown). */
     private void openInputs() {
         openDrawer();
-        int firstInput = -1;
-        for (int i = 0; i < drawerItems.size(); i++) {
-            int kind = drawerItems.get(i).kind;
-            if (kind == HomeApps.LIVE_TV) {
-                drawerIndex = i;
-                retarget(false);
-                return;
-            }
-            if (kind == HomeApps.INPUT && firstInput < 0) firstInput = i;
-        }
-        if (firstInput >= 0) drawerIndex = firstInput;
+        int start = startInputIndex();
+        if (start >= 0) drawerIndex = start;
         retarget(false);
     }
 
