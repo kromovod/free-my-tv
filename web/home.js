@@ -1735,11 +1735,11 @@
     return out;
   }
 
-  /** Where the HDMI Inputs button lands in the drawer: the first HDMI port shown, wherever Home Settings > Inputs put
-   *  it; with none shown, the drawer's first tile. */
+  /** Where the HDMI Inputs button lands in the drawer: Live TV when it is shown, wherever Home Settings > Inputs put
+   *  it; without it, the drawer's first tile. */
   function firstPort() {
     var shown = orderedInputs();
-    for (var i = 0; i < shown.length; i++) if (shown[i].key !== 'live') return i;
+    for (var i = 0; i < shown.length; i++) if (shown[i].key === 'live') return i;
     return 0;
   }
 

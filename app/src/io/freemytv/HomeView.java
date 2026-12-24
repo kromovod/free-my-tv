@@ -2907,7 +2907,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean allAppsOnResume;
     private long allAppsAt;
 
-    /** The remote's Input key (RemoteKeys, through HomeActivity): the drawer on the first input, as the top button. */
+    /** The remote's Input key (RemoteKeys, through HomeActivity): the drawer on Live TV, as the top button. */
     void showInputs() {
         if (!running) {
             inputsOnResume = true;
@@ -2919,14 +2919,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private boolean inputsOnResume;
 
+    /** The drawer on Live TV (the first input that isn't Live TV when the TV has none shown). */
     private void openInputs() {
         openDrawer();
+        int firstInput = -1;
         for (int i = 0; i < drawerItems.size(); i++) {
-            if (drawerItems.get(i).kind == HomeApps.INPUT) {
+            int kind = drawerItems.get(i).kind;
+            if (kind == HomeApps.LIVE_TV) {
                 drawerIndex = i;
-                break;
+                retarget(false);
+                return;
             }
+            if (kind == HomeApps.INPUT && firstInput < 0) firstInput = i;
         }
+        if (firstInput >= 0) drawerIndex = firstInput;
         retarget(false);
     }
 

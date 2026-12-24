@@ -642,7 +642,7 @@ To end it at once: `adb shell pkill -f 'freemytv-volum[e]'` and `adb shell rm -f
   opens TV Settings and All Apps opens our own sheet (`Prefs.ALL_APPS`, `HomeActivity.EXTRA_ALL_APPS`); the profile
   button has nothing to open without `launcherx`. Its Input key (`KEYCODE_TV_INPUT`) becomes VIEW_INPUTS in the firmware
   (`HisensePhoneWindowHelper`), answered only by the stock home screen's inputs panel (#494): while nothing resolves it,
-  the service opens our drawer on the first input (`HomeActivity.EXTRA_INPUTS`). Only on Hisense, since another
+  the service opens our drawer on Live TV (`HomeActivity.EXTRA_INPUTS`). Only on Hisense, since another
   firmware could open its own panel another way. Hisense keeps only error logs: `adb shell setprop log.tag.FreeMyTV I`
   before reading `adb logcat -s FreeMyTV`.
   Philips' Google TV models (`RemoteKeys.PHILIPS_GTV`: Android 13 and newer, by brand, maker or model name; a 65OLED910,
